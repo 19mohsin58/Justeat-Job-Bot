@@ -1,0 +1,28 @@
+{
+  "cities": [
+    "Pisa",
+    "Livorno"
+  ],
+  "check_interval_seconds": 30,
+  "personal_info": {
+    "first_name": "Mohsin",
+    "last_name": "Ali",
+    "email": "mohsinjokhio320@gmail.com",
+    "phone_country_code": "+39",
+    "phone_number": "3445615805"
+  },
+  "notifications": {
+    "telegram": {
+      "enabled": true,
+      "bot_token": "8945900771:AAEvEUn2GzBmdEKkCTLezMMfSGYCCK5WArI",
+      "chat_id": "6798507629"
+    },
+    "whatsapp_callmebot": {
+      "enabled": true,
+      "phone": "+393445615805",
+      "apikey": "7232365",
+      "call_enabled": true,
+      "call_phone": "+923033529829"
+    }
+  }
+}

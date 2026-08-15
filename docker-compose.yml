@@ -1,0 +1,17 @@
+
+
+services:
+  justeat-monitor:
+    build: .
+    container_name: justeat_monitor
+    restart: always
+    environment:
+      - PLAYWRIGHT_HEADLESS=false
+    volumes:
+      # Mount config.json so the user can edit settings/notification keys without rebuilding the image
+      - ./config.json:/app/config.json
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
