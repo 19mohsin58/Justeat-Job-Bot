@@ -1,7 +1,8 @@
 {
   "cities": [
     "Pisa",
-    "Livorno"
+    "Livorno",
+    "Parma"
   ],
   "check_interval_seconds": 30,
   "personal_info": {
