@@ -303,16 +303,31 @@ def process_flow_for_city(page, city, config):
                         combobox.click(timeout=3000)
                         page.wait_for_timeout(1000)
 
-                        # Use valid separate locators (never mix 'role=' and 'text=' with a comma)
-                        option = page.get_by_role("option", name=city, exact=False).first
+                        # Prefer exact match first (e.g. "Pisa" -> <button role="option" class="form__select__option">Pisa</button>)
+                        option = page.get_by_role("option", name=city, exact=True).first
                         if option.count() == 0 or not option.is_visible():
-                            option = page.locator("[role='option'], li").filter(has_text=city).first
+                            option = page.get_by_role("option", name=city, exact=False).first
+                        if option.count() == 0 or not option.is_visible():
+                            option = page.locator("button.form__select__option, [role='option'], li").filter(has_text=city).first
 
-                        if option.count() > 0 and option.is_visible():
+                        if option.count() > 0:
                             opt_text = option.inner_text().strip()
-                            option.click(timeout=3000)
-                            city_selected = True
-                            print(f"    [step_1] Selected custom dropdown option: '{opt_text}'.")
+                            try:
+                                option.scroll_into_view_if_needed(timeout=3000)
+                            except Exception:
+                                pass
+
+                            clicked_opt = False
+                            try:
+                                option.click(timeout=5000)
+                                clicked_opt = True
+                                print(f"    [step_1] Selected custom dropdown option: '{opt_text}'.")
+                            except Exception as click_err:
+                                print(f"    [step_1] Normal click failed on '{opt_text}', trying direct JS click... ({click_err})")
+                                option.evaluate("el => el.click()")
+                                clicked_opt = True
+                                print(f"    [step_1] JS-clicked custom dropdown option: '{opt_text}'.")
+                            city_selected = clicked_opt
                         elif tag_name in ("input", "textarea"):
                             combobox.fill(city, timeout=3000)
                             page.wait_for_timeout(500)
@@ -320,7 +335,7 @@ def process_flow_for_city(page, city, config):
                             print(f"    [step_1] Typed '{city}' into <{tag_name}> and pressed Enter.")
                             city_selected = True
                         else:
-                            visible_opts = page.locator("[role='option'], [role='listbox'] li").all_inner_texts()
+                            visible_opts = page.locator("button.form__select__option, [role='option'], [role='listbox'] li").all_inner_texts()
                             visible_opts = [t.strip() for t in visible_opts if t.strip()]
                             print(f"    [step_1] '{city}' not found in custom dropdown. Visible options ({len(visible_opts)}): {visible_opts[:30]}")
                             return False
@@ -600,7 +615,8 @@ def process_flow_for_city(page, city, config):
                                 if txt and len(txt) < 80 and not any(x in txt_lower for x in ["proceed", "back", "avanti", "indietro", "availability below"]):
                                     choice.click(force=True)
                                     clicked = True
-                                    print(f"    [step_4_shifts] Selected best available shift: '{txt.replace('\n', ' ')}'")
+                                    clean_txt = txt.replace("\n", " ")
+                                    print(f"    [step_4_shifts] Selected best available shift: '{clean_txt}'")
                                     break
                         if clicked:
                             break
