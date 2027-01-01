@@ -121,7 +121,7 @@ def click_proceed_and_wait(page, step):
             print(f"    [proceed] Proceed button is disabled on {step} (required selection/input missing).")
             return False
 
-        proceed_btn.click(timeout=5000)
+        proceed_btn.click(no_wait_after=True, timeout=5000)
         print(f"    [proceed] Clicked Proceed button.")
 
         # Wait up to 5 seconds dynamically for the current step to change
@@ -300,7 +300,7 @@ def process_flow_for_city(page, city, config):
                     try:
                         tag_name = combobox.evaluate("el => el.tagName.toLowerCase()")
                         print(f"    [step_1] Found custom dropdown trigger (<{tag_name}>). Clicking...")
-                        combobox.click(timeout=3000)
+                        combobox.click(no_wait_after=True, timeout=3000)
                         page.wait_for_timeout(1000)
 
                         # Prefer exact match first (e.g. "Pisa" -> <button role="option" class="form__select__option">Pisa</button>)
@@ -319,14 +319,23 @@ def process_flow_for_city(page, city, config):
 
                             clicked_opt = False
                             try:
-                                option.click(timeout=5000)
+                                # no_wait_after=True avoids Playwright 1.45 hanging on "waiting for scheduled navigations to finish"
+                                option.click(no_wait_after=True, timeout=5000)
                                 clicked_opt = True
                                 print(f"    [step_1] Selected custom dropdown option: '{opt_text}'.")
                             except Exception as click_err:
-                                print(f"    [step_1] Normal click failed on '{opt_text}', trying direct JS click... ({click_err})")
-                                option.evaluate("el => el.click()")
-                                clicked_opt = True
-                                print(f"    [step_1] JS-clicked custom dropdown option: '{opt_text}'.")
+                                # If the click already closed the dropdown or enabled Proceed, it succeeded
+                                page.wait_for_timeout(300)
+                                proceed_check = page.locator("button:has-text('Proceed'), button:has-text('Avanti'), button:has-text('Next')").first
+                                proceed_ready = proceed_check.count() > 0 and proceed_check.is_visible() and proceed_check.is_enabled()
+                                if option.count() == 0 or not option.is_visible() or proceed_ready:
+                                    clicked_opt = True
+                                    print(f"    [step_1] Option '{opt_text}' click succeeded (dropdown closed or Proceed enabled).")
+                                else:
+                                    print(f"    [step_1] Normal click failed on '{opt_text}', trying direct JS click... ({click_err})")
+                                    option.evaluate("el => el.click()", timeout=3000)
+                                    clicked_opt = True
+                                    print(f"    [step_1] JS-clicked custom dropdown option: '{opt_text}'.")
                             city_selected = clicked_opt
                         elif tag_name in ("input", "textarea"):
                             combobox.fill(city, timeout=3000)
