@@ -114,20 +114,25 @@ def click_button_by_text(page, text):
 def click_proceed_and_wait(page, step):
     try:
         proceed_btn = page.locator("button:has-text('Proceed'), button:has-text('Avanti'), button:has-text('Next')").first
-        if proceed_btn.is_visible() and proceed_btn.is_enabled():
-            proceed_btn.click()
-            print(f"    [proceed] Clicked Proceed button.")
-        else:
-            proceed_btn.click(force=True)
-            print(f"    [proceed] Force clicked Proceed button.")
-            
+        if proceed_btn.count() == 0 or not proceed_btn.is_visible():
+            print(f"    [proceed] Proceed button not visible on {step}.")
+            return False
+        if not proceed_btn.is_enabled():
+            print(f"    [proceed] Proceed button is disabled on {step} (required selection/input missing).")
+            return False
+
+        proceed_btn.click(timeout=5000)
+        print(f"    [proceed] Clicked Proceed button.")
+
         # Wait up to 5 seconds dynamically for the current step to change
         start_time = time.time()
         while time.time() - start_time < 5:
             page.wait_for_timeout(500)
-            if get_current_step(page) != step:
-                print(f"    [proceed] Step transitioned from {step} to {get_current_step(page)}.")
+            new_step = get_current_step(page)
+            if new_step != step:
+                print(f"    [proceed] Step transitioned from {step} to {new_step}.")
                 return True
+        print(f"    [proceed] Step did not change from {step} within 5s.")
     except Exception as e:
         print(f"    [proceed] Error during Proceed click: {e}")
     return False
@@ -137,7 +142,11 @@ def get_current_step(page):
     if page.locator("text=Select the city").first.is_visible() or page.locator("text=Select the city in which you want to work").first.is_visible():
         return "step_1"
     
-    if page.locator("text=Before you become a courier").first.is_visible():
+    if (
+        page.locator("text=Before you become a courier").first.is_visible()
+        or page.locator("text=What you need").first.is_visible()
+        or page.locator("text=Be above the age of 18").first.is_visible()
+    ):
         return "step_2"
     
     if page.locator("text=Tell us about yourself").first.is_visible():
@@ -226,27 +235,105 @@ def process_flow_for_city(page, city, config):
         
         if step == "step_1":
             # Select City
+            city_selected = False
+            city_lower = city.strip().lower()
             select_dropdown = page.locator("select").first
-            if select_dropdown.is_visible():
+
+            if select_dropdown.count() > 0 and select_dropdown.is_visible():
+                print("    [step_1] Found native <select> dropdown.")
                 try:
-                    select_dropdown.select_option(label=city)
-                except:
-                    try:
-                        select_dropdown.select_option(value=city)
-                    except:
-                        pass
-            else:
-                combobox = page.locator("input[role='combobox'], [aria-haspopup='listbox'], div[class*='select']").first
-                if combobox.is_visible():
-                    combobox.click()
-                    page.wait_for_timeout(1000)
-                    option = page.locator(f"role=option[name='{city}' i], text='{city}'").first
-                    if option.is_visible():
-                        option.click()
+                    # Wait briefly if options are still loading asynchronously
+                    options_info = []
+                    for _ in range(6):
+                        options_info = select_dropdown.evaluate(
+                            """el => Array.from(el.options).map(o => ({
+                                text: (o.text || '').trim(),
+                                value: (o.value || '').trim(),
+                                disabled: !!o.disabled
+                            }))"""
+                        )
+                        real_opts = [o for o in options_info if o["value"] and not o["disabled"]]
+                        if real_opts:
+                            break
+                        page.wait_for_timeout(500)
+
+                    available_labels = [o["text"] for o in options_info if o["text"] and not o["disabled"]]
+                    print(f"    [step_1] Available <select> options ({len(available_labels)}): {available_labels}")
+
+                    # Try exact match first (case-insensitive), then substring match
+                    match = next(
+                        (o for o in options_info if not o["disabled"] and (o["text"].lower() == city_lower or o["value"].lower() == city_lower)),
+                        None
+                    )
+                    if not match:
+                        match = next(
+                            (o for o in options_info if not o["disabled"] and o["value"] and city_lower in o["text"].lower()),
+                            None
+                        )
+
+                    if match:
+                        select_dropdown.select_option(value=match["value"], timeout=3000)
+                        city_selected = True
+                        print(f"    [step_1] Selected '{match['text']}' (value='{match['value']}').")
                     else:
-                        combobox.fill(city)
-                        page.keyboard.press("Enter")
-            
+                        print(f"    [step_1] '{city}' is NOT currently in the <select> dropdown. Skipping to next city.")
+                        return False
+                except Exception as e:
+                    print(f"    [step_1] Error selecting '{city}' from <select>: {e}")
+            else:
+                # Fallback for custom dropdown / combobox / button (e.g. pie-select)
+                print("    [step_1] No visible native <select> found. Trying custom dropdown...")
+                combobox = None
+                for sel in [
+                    "input[role='combobox']",
+                    "[role='combobox']",
+                    "[aria-haspopup='listbox']",
+                    "button:has-text('City of application')",
+                    "div[class*='select']",
+                ]:
+                    cand = page.locator(sel).first
+                    if cand.count() > 0 and cand.is_visible():
+                        combobox = cand
+                        print(f"    [step_1] Matched custom dropdown via selector: {sel}")
+                        break
+                if combobox is not None:
+                    try:
+                        tag_name = combobox.evaluate("el => el.tagName.toLowerCase()")
+                        print(f"    [step_1] Found custom dropdown trigger (<{tag_name}>). Clicking...")
+                        combobox.click(timeout=3000)
+                        page.wait_for_timeout(1000)
+
+                        # Use valid separate locators (never mix 'role=' and 'text=' with a comma)
+                        option = page.get_by_role("option", name=city, exact=False).first
+                        if option.count() == 0 or not option.is_visible():
+                            option = page.locator("[role='option'], li").filter(has_text=city).first
+
+                        if option.count() > 0 and option.is_visible():
+                            opt_text = option.inner_text().strip()
+                            option.click(timeout=3000)
+                            city_selected = True
+                            print(f"    [step_1] Selected custom dropdown option: '{opt_text}'.")
+                        elif tag_name in ("input", "textarea"):
+                            combobox.fill(city, timeout=3000)
+                            page.wait_for_timeout(500)
+                            page.keyboard.press("Enter")
+                            print(f"    [step_1] Typed '{city}' into <{tag_name}> and pressed Enter.")
+                            city_selected = True
+                        else:
+                            visible_opts = page.locator("[role='option'], [role='listbox'] li").all_inner_texts()
+                            visible_opts = [t.strip() for t in visible_opts if t.strip()]
+                            print(f"    [step_1] '{city}' not found in custom dropdown. Visible options ({len(visible_opts)}): {visible_opts[:30]}")
+                            return False
+                    except Exception as e:
+                        print(f"    [step_1] Error interacting with custom dropdown: {e}")
+                else:
+                    print("    [step_1] No city dropdown element found at all (may be inside a closed Shadow DOM or changed markup).")
+                    return False
+
+            if not city_selected:
+                print(f"    [step_1] Could not select '{city}'. Stopping retries for this city.")
+                return False
+
             page.wait_for_timeout(1000)
             click_proceed_and_wait(page, step)
             
@@ -527,13 +614,15 @@ def process_flow_for_city(page, city, config):
             print("    [step_4_vehicle_selection] Waiting 2 seconds for vehicle options to load...")
             page.wait_for_timeout(2000)
             
-            # Look for E-Bike / Electric bike options
+            # Look for E-Bike / Electric bike options (exclude cars/e-cars)
             ebike_keywords = [
-                "e-bike", "ebike", "electric", "e-bici", "e-bicycle", "e-cycle", 
-                "e-scooter", "e-motor", "e-vehicle", "e-moped", "e-car",
-                "bicicletta elettrica", "bici elettrica", "ciclomotore elettrico"
+                "e-bike", "ebike", "electric bike", "electric bicycle",
+                "e-bici", "e-bicycle", "e-cycle",
+                "bicicletta elettrica", "bici elettrica"
             ]
             bicycle_keywords = ["bicycle", "bicicletta", "bici", "cycle"]
+            city_lower = city.strip().lower()
+            is_parma = city_lower == "parma"
             
             # Locate all potential option cards, buttons, list items, labels, or divs
             candidates = page.locator("label, button, [role='button'], [role='radio'], [role='option'], div[class*='option'], div[class*='card'], div[class*='vehicle'], li")
@@ -557,27 +646,31 @@ def process_flow_for_city(page, city, config):
                 except:
                     pass
             
-            # Filter actual vehicle options (ignore cookie notices, language flags like 'IT', layout headers, etc.)
+            # Filter actual vehicle options (ignore cookie notices, language flags like 'IT', layout headers, info boxes, etc.)
             valid_options = []
             for candidate, text in options_data:
                 text_lower = text.lower()
                 if len(text) < 4:  # Ignore short language tags like 'IT' or codes
                     continue
+                if text_lower == "vehicles":
+                    continue
                 if any(skip in text_lower for skip in [
                     "please note", "searching for it", "choose the vehicle", 
                     "we have a few", "proceed", "back", "avanti", "indietro",
-                    "select", "cookie", "privacy", "policy", "english", "italiano", "terms"
+                    "select", "cookie", "privacy", "policy", "english", "italiano", "terms",
+                    "getting started", "your safety", "food packages", "make sure your vehicle",
+                    "if the 'own vehicle'"
                 ]):
                     continue
                 # Prevent duplicates of the same option block
                 if not any(v[1] == text for v in valid_options):
                     valid_options.append((candidate, text))
             
-            print(f"    [step_4_vehicle_selection] Filtered valid vehicle options: {[v[1] for v in valid_options]}")
+            print(f"    [step_4_vehicle_selection] Filtered valid vehicle options ({len(valid_options)}): {[v[1] for v in valid_options]}")
             
             selected_option_text = None
             selected_locator = None
-            match_type = None # "primary", "secondary", or "multiple_options"
+            match_type = None # "E-Bike (Primary)", "Bicycle (Secondary)", or "Multiple Options Detected"
             
             # 1. Search for primary E-Bike matches
             for candidate, text in valid_options:
@@ -588,8 +681,8 @@ def process_flow_for_city(page, city, config):
                     match_type = "E-Bike (Primary)"
                     break
             
-            # 2. Search for secondary bicycle matches if no E-Bike was found
-            if not selected_locator:
+            # 2. Search for secondary bicycle matches (non-Parma cities only)
+            if not selected_locator and not is_parma:
                 for candidate, text in valid_options:
                     text_lower = text.lower()
                     if any(kw in text_lower for kw in bicycle_keywords):
@@ -598,17 +691,18 @@ def process_flow_for_city(page, city, config):
                         match_type = "Bicycle (Secondary)"
                         break
             
-            # 3. Smart Heuristic: If more than 1 option is present, trigger anyway (something new opened up!)
+            # 3. City-specific multiple-options threshold:
+            #    - Parma: trigger only if E-Bike is present OR more than 3 options (> 3, i.e., 4+)
+            #    - Pisa / other cities: trigger if E-Bike/Bicycle is present OR 2+ options (> 1)
+            min_options_threshold = 3 if is_parma else 1
             should_trigger = False
             if selected_locator:
                 should_trigger = True
-            elif len(valid_options) > 1:
+            elif len(valid_options) > min_options_threshold:
                 should_trigger = True
-                # If no matching bike keyword, select the first option that isn't the standard one (usually own scooter/default)
-                # But to be safe, we click the second option (the new one) or just click the first valid option.
                 selected_locator = valid_options[-1][0] # Click the newly added option (usually at the end)
                 selected_option_text = valid_options[-1][1]
-                match_type = "Multiple Options Detected"
+                match_type = f"Multiple Options Detected (>{min_options_threshold} options)"
 
             if should_trigger:
                 print(f"[+] SUCCESS! {match_type} found: '{selected_option_text}' in {city}! Total options: {[v[1] for v in valid_options]}")
@@ -652,6 +746,11 @@ def process_flow_for_city(page, city, config):
                 return False
             
         elif step == "unknown":
+            try:
+                snippet = page.locator("body").inner_text().strip().replace("\n", " | ")[:200]
+                print(f"    [unknown] Visible text: {snippet}")
+            except Exception:
+                pass
             page.wait_for_timeout(1000)
             
     return False
